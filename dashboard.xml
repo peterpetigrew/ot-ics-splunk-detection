@@ -1,0 +1,70 @@
+<dashboard version="1.1" theme="dark">
+  <label>OT/ICS Threat Detection</label>
+  <description>Detection engineering for a water-distribution SCADA environment. Six SPL detections mapped to MITRE ATT&amp;CK for ICS, reconstructing a multi-stage cyber-physical attack.</description>
+  <row>
+    <panel>
+      <title>D1: Credential Brute-Force (T0859)</title>
+      <table>
+        <search>
+          <query>index=ot_ics event_type=AUTH | stats count(eval(result="FAILURE")) AS failures count(eval(result="SUCCESS")) AS successes values(src_ip) AS src_ip BY user | where failures &gt;= 3 AND successes &gt;= 1 | table user, src_ip, failures, successes</query>
+          <earliest>0</earliest>
+          <latest></latest>
+        </search>
+      </table>
+    </panel>
+    <panel>
+      <title>D2: Unauthorized Valve Op (T0855)</title>
+      <table>
+        <search>
+          <query>index=ot_ics event_type=OT_COMMAND command IN ("OPEN_VALVE_J3","CLOSE_VALVE_J1","OPEN_VALVE_J1") NOT src_ip IN ("10.20.1.11","10.20.1.12","10.20.1.20") | table _time, user, src_ip, asset, command, severity</query>
+          <earliest>0</earliest>
+          <latest></latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>D3: Sensor Bypass / Denial of View (T0815)</title>
+      <table>
+        <search>
+          <query>index=ot_ics event_type=OT_COMMAND command="BYPASS_PRESSURE_SENSOR" | table _time, user, src_ip, asset, command, severity</query>
+          <earliest>0</earliest>
+          <latest></latest>
+        </search>
+      </table>
+    </panel>
+    <panel>
+      <title>D4: Pump Override / Manipulation of Control (T0831)</title>
+      <table>
+        <search>
+          <query>index=ot_ics event_type=OT_COMMAND command="FORCE_PUMP_OVERRIDE" | table _time, user, src_ip, asset, command, severity</query>
+          <earliest>0</earliest>
+          <latest></latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>D5: Cyber-Physical Attack Correlation</title>
+      <table>
+        <search>
+          <query>index=ot_ics (event_type=OT_ALARM OR (event_type=OT_COMMAND AND severity IN ("HIGH","CRITICAL"))) | bin _time span=15m | stats values(eval(if(event_type="OT_ALARM", command, null()))) AS physical_alarms values(eval(if(event_type="OT_COMMAND", command, null()))) AS cyber_commands count(eval(event_type="OT_ALARM")) AS alarm_count count(eval(event_type="OT_COMMAND")) AS cmd_count BY _time | where alarm_count &gt; 0 AND cmd_count &gt; 0 | eval classification = "CYBER-PHYSICAL ATTACK" | table _time, classification, cyber_commands, physical_alarms</query>
+          <earliest>0</earliest>
+          <latest></latest>
+        </search>
+      </table>
+    </panel>
+    <panel>
+      <title>D6: Unusual Source Host (T0855 behavioral)</title>
+      <table>
+        <search>
+          <query>index=ot_ics event_type=OT_COMMAND | stats count values(command) AS commands BY src_ip | eval assessment = if(src_ip=="10.20.9.66", "SUSPICIOUS - unknown host", "known operator") | table src_ip, assessment, count, commands</query>
+          <earliest>0</earliest>
+          <latest></latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+</dashboard>
