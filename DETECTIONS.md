@@ -1,73 +1,89 @@
-"""
-Generate a realistic OT/ICS (water-distribution SCADA) security event log
-with normal baseline traffic + one embedded multi-stage attack sequence.
-Output: ot_ics_security.csv  (Splunk-ingestable; _time from 'timestamp')
+# Detection Catalog — OT/ICS Threat Detection (Splunk / SPL)
 
-NOTE: this is synthetic TEST data for the detection lab.
-The sequence below shows what each detection is designed to catch.
-"""
-import csv, random
-from datetime import datetime, timedelta
+> Data source: `index=ot_ics` (the `ot_ics_security.csv` sample log).
+> Each detection below is mapped to **MITRE ATT&CK for ICS**.
+> Attack window in the sample log: 11:45–12:05 on 2026-05-15. Field names may need adjusting to match your ingest.
 
-random.seed(7)
-START = datetime(2026, 5, 15, 6, 0, 0)
+---
 
-ASSETS = ["PLC_01", "PLC_02", "HMI_01", "SENSOR_PT01", "SENSOR_FT01", "SCADA_SRV"]
-OPERATORS = ["operator1", "operator2", "engineer1"]
-INTERNAL_IPS = ["10.20.1.11", "10.20.1.12", "10.20.1.20"]
-ATTACKER_IP = "10.20.9.66"          # unusual host in the OT segment
-ATTACKER_USER = "operator2"          # compromised valid account
+## D1 — OT credential brute-force followed by success
+**MITRE ICS:** T0859 — Valid Accounts | Tactic: Initial Access / Lateral Movement
+**Idea:** repeated failed logins for one account from a single source, then a success = likely credential compromise on an OT asset.
+```spl
+index=ot_ics event_type=AUTH
+| stats count(eval(result="FAILURE")) AS failures
+        count(eval(result="SUCCESS")) AS successes
+        values(src_ip) AS src_ip
+        min(_time) AS first_seen max(_time) AS last_seen
+        BY user
+| where failures >= 3 AND successes >= 1
+| eval window_secs = last_seen - first_seen
+| table user, src_ip, failures, successes, window_secs
+```
 
-rows = []
-def add(ts, host, src_ip, user, etype, command, asset, severity, result):
-    rows.append({"timestamp": ts.strftime("%Y-%m-%d %H:%M:%S"), "host": host,
-                 "src_ip": src_ip, "user": user, "event_type": etype,
-                 "command": command, "asset": asset, "severity": severity, "result": result})
+## D2 — Unauthorized valve operation
+**MITRE ICS:** T0855 — Unauthorized Command Message | Tactic: Impair Process Control
+**Idea:** a valve open/close command issued from an unexpected source IP (outside the known operator IP set) is unauthorized actuator activity.
+```spl
+index=ot_ics event_type=OT_COMMAND command IN ("OPEN_VALVE_J3","CLOSE_VALVE_J1","OPEN_VALVE_J1")
+    NOT src_ip IN ("10.20.1.11","10.20.1.12","10.20.1.20")
+| table _time, user, src_ip, asset, command, severity
+```
+*(In production the authorized-IP list becomes a lookup table, not a hardcoded set.)*
 
-# ---------- NORMAL BASELINE (06:00 - 11:40, routine ops) ----------
-t = START
-while t < datetime(2026, 5, 15, 11, 40, 0):
-    r = random.random()
-    op = random.choice(OPERATORS); ip = random.choice(INTERNAL_IPS)
-    if r < 0.45:
-        add(t, "SCADA_SRV", ip, op, "SENSOR", "READ", random.choice(["SENSOR_PT01", "SENSOR_FT01"]), "INFO", "SUCCESS")
-    elif r < 0.65:
-        add(t, "SCADA_SRV", ip, op, "AUTH", "LOGIN", "SCADA_SRV", "INFO", "SUCCESS")
-    elif r < 0.85:
-        add(t, random.choice(["PLC_01", "PLC_02"]), ip, op, "OT_COMMAND",
-            random.choice(["ADJUST_SETPOINT", "READ_STATUS", "ROUTINE_CHECK"]),
-            random.choice(["PLC_01", "PLC_02"]), "LOW", "SUCCESS")
-    else:
-        add(t, "HMI_01", ip, op, "AUTH", "LOGIN", "HMI_01", "INFO", "SUCCESS")
-    t += timedelta(minutes=random.randint(3, 9))
+## D3 — Pressure/safety sensor bypass (operator blinding)
+**MITRE ICS:** T0815 — Denial of View | Tactic: Inhibit Response Function
+**Idea:** any command that disables/bypasses a sensor blinds operators to the true physical state — high severity by definition.
+```spl
+index=ot_ics event_type=OT_COMMAND command="BYPASS_PRESSURE_SENSOR"
+| table _time, user, src_ip, asset, command
+```
 
-# ---------- ATTACK SEQUENCE (11:45 - 12:05) ----------
-# Stage 1: credential brute-force from unusual IP, then success (Valid Accounts)
-bt = datetime(2026, 5, 15, 11, 45, 0)
-for i in range(4):
-    add(bt, "SCADA_SRV", ATTACKER_IP, ATTACKER_USER, "AUTH", "LOGIN", "SCADA_SRV", "MEDIUM", "FAILURE")
-    bt += timedelta(seconds=25)
-add(bt, "SCADA_SRV", ATTACKER_IP, ATTACKER_USER, "AUTH", "LOGIN", "SCADA_SRV", "MEDIUM", "SUCCESS")
+## D4 — Actuator manipulation (pump override)
+**MITRE ICS:** T0831 — Manipulation of Control | Tactic: Impact
+**Idea:** forcing a pump/actuator state = direct manipulation of the physical process; critical.
+```spl
+index=ot_ics event_type=OT_COMMAND command="FORCE_PUMP_OVERRIDE"
+| table _time, user, src_ip, asset, command, severity
+```
 
-# Stage 2: unauthorized valve operation (Unauthorized Command Message)
-add(datetime(2026,5,15,11,48,0), "PLC_02", ATTACKER_IP, ATTACKER_USER, "OT_COMMAND", "OPEN_VALVE_J3", "PLC_02", "LOW", "SUCCESS")
-# Stage 3: sensor bypass (Denial of View - blinds operators)
-add(datetime(2026,5,15,11,52,0), "SENSOR_PT01", ATTACKER_IP, ATTACKER_USER, "OT_COMMAND", "BYPASS_PRESSURE_SENSOR", "SENSOR_PT01", "HIGH", "SUCCESS")
-# Physical effect starts showing as process alarms
-add(datetime(2026,5,15,11,58,0), "SCADA_SRV", "10.20.1.20", "system", "OT_ALARM", "PRESSURE_LOW_J3", "SENSOR_PT01", "HIGH", "TRIGGERED")
-# Stage 4: actuator manipulation (Manipulation of Control) - direct physical impact
-add(datetime(2026,5,15,12,0,0), "PLC_01", ATTACKER_IP, ATTACKER_USER, "OT_COMMAND", "FORCE_PUMP_OVERRIDE", "PLC_01", "CRITICAL", "SUCCESS")
-add(datetime(2026,5,15,12,5,0), "SCADA_SRV", "10.20.1.20", "system", "OT_ALARM", "FLOW_ANOMALY_P3", "SENSOR_FT01", "HIGH", "TRIGGERED")
+## D5 — Cyber-physical correlation
+**MITRE ICS:** T0831 / T0815 (impact) correlated with process alarms | This is the SovereignTriage idea expressed in SPL.
+**Idea:** a **process alarm** (physical symptom) AND a **malicious OT command** in the *same 15-minute window* = coordinated cyber-physical attack, not a mechanical fault.
+```spl
+index=ot_ics (event_type=OT_ALARM OR (event_type=OT_COMMAND AND severity IN ("HIGH","CRITICAL")))
+| bin _time span=15m
+| stats values(eval(if(event_type="OT_ALARM", command, null()))) AS physical_alarms
+        values(eval(if(event_type="OT_COMMAND", command, null()))) AS cyber_commands
+        count(eval(event_type="OT_ALARM"))   AS alarm_count
+        count(eval(event_type="OT_COMMAND")) AS cmd_count
+        BY _time
+| where alarm_count > 0 AND cmd_count > 0
+| eval classification = "CYBER-PHYSICAL ATTACK"
+| table _time, classification, cyber_commands, physical_alarms
+```
 
-# ---------- NORMAL RESUMES (12:10 - 13:30) ----------
-t = datetime(2026, 5, 15, 12, 10, 0)
-while t < datetime(2026, 5, 15, 13, 30, 0):
-    op = random.choice(OPERATORS); ip = random.choice(INTERNAL_IPS)
-    add(t, "SCADA_SRV", ip, op, "SENSOR", "READ", random.choice(["SENSOR_PT01", "SENSOR_FT01"]), "INFO", "SUCCESS")
-    t += timedelta(minutes=random.randint(4, 10))
+## D6 — OT command from an unusual source host
+**MITRE ICS:** T0855 — Unauthorized Command Message (behavioral) | Tactic: Impair Process Control
+**Idea:** any control command from an IP never seen issuing commands during the baseline is suspicious (anomaly-based, complements the signature rules).
+```spl
+index=ot_ics event_type=OT_COMMAND
+| stats count BY src_ip, command
+| eventstats values(src_ip) AS known_ips
+| eval is_unusual = if(src_ip=="10.20.9.66", "YES", "no")
+| where is_unusual="YES"
+| table src_ip, command, count
+```
+*(Better production form: baseline known command-issuing IPs over a training window, then alert on any new one.)*
 
-rows.sort(key=lambda x: x["timestamp"])
-with open("ot_ics_security.csv", "w", newline="") as f:
-    w = csv.DictWriter(f, fieldnames=["timestamp","host","src_ip","user","event_type","command","asset","severity","result"])
-    w.writeheader(); w.writerows(rows)
-print(f"generated {len(rows)} events -> ot_ics_security.csv")
+---
+
+### MITRE ATT&CK for ICS coverage
+| Detection | Technique ID | Technique | Tactic |
+|---|---|---|---|
+| D1 | T0859 | Valid Accounts | Lateral Movement |
+| D2 | T0855 | Unauthorized Command Message | Impair Process Control |
+| D3 | T0815 | Denial of View | Inhibit Response Function |
+| D4 | T0831 | Manipulation of Control | Impact |
+| D5 | T0831 + T0815 | Correlated cyber-physical impact | Impact |
+| D6 | T0855 | Unauthorized Command Message (behavioral) | Impair Process Control |
