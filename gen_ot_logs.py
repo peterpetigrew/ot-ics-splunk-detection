@@ -3,8 +3,8 @@ Generate a realistic OT/ICS (water-distribution SCADA) security event log
 with normal baseline traffic + one embedded multi-stage attack sequence.
 Output: ot_ics_security.csv  (Splunk-ingestable; _time from 'timestamp')
 
-NOTE (Varun): this is TEST data you generate yourself for the detection lab.
-Read the sequence below so you can explain exactly what each detection catches.
+NOTE: this is synthetic TEST data for the detection lab.
+The sequence below shows what each detection is designed to catch.
 """
 import csv, random
 from datetime import datetime, timedelta
@@ -67,7 +67,7 @@ while t < datetime(2026, 5, 15, 13, 30, 0):
     t += timedelta(minutes=random.randint(4, 10))
 
 rows.sort(key=lambda x: x["timestamp"])
-with open("/home/claude/otlab/ot_ics_security.csv", "w", newline="") as f:
+with open("ot_ics_security.csv", "w", newline="") as f:
     w = csv.DictWriter(f, fieldnames=["timestamp","host","src_ip","user","event_type","command","asset","severity","result"])
     w.writeheader(); w.writerows(rows)
 print(f"generated {len(rows)} events -> ot_ics_security.csv")
