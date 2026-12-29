@@ -40,7 +40,7 @@ clean command log (likely a mechanical fault).
 - `ot_ics_security.csv` — sample SCADA security event log (82 events, one attack sequence)
 - `gen_ot_logs.py` — generator for the sample log (edit/extend the scenario)
 - `DETECTIONS.md` — the six SPL detections + MITRE mapping
-- `dashboard.xml` — Splunk dashboard (add after you build it)
+- `dashboard.xml` — Splunk dashboard (six detection panels)
 
 ## Reproduce
 1. Install **Splunk Enterprise (Free)** — 500 MB/day is plenty. (Docker: `docker run -p 8000:8000 -e SPLUNK_START_ARGS=--accept-license -e SPLUNK_PASSWORD=<pw> splunk/splunk:latest`)
